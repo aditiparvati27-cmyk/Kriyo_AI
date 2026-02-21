@@ -121,6 +121,8 @@ export default function ResultsTable({ results, selectedRows, onSelectRows }) {
                                             <span style={{ color: 'var(--text-muted)', fontStyle: 'italic' }}>—</span>
                                         ) : typeof row[col] === 'boolean' ? (
                                             row[col] ? '✅' : '❌'
+                                        ) : typeof row[col] === 'object' ? (
+                                            row[col].Name || row[col].name || JSON.stringify(row[col])
                                         ) : (
                                             String(row[col])
                                         )}
