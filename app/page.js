@@ -2,26 +2,27 @@
 
 import { useState, useEffect } from 'react';
 import QueryInput from '@/components/QueryInput';
-import ResultsTable from '@/components/ResultsTable';
+import ResultDisplay from '@/components/ResultDisplay';
 import ActionBar from '@/components/ActionBar';
 import QueryHistory from '@/components/QueryHistory';
+import ResultContextBar from '@/components/ResultContextBar';
+import QueryPlanViewer from '@/components/QueryPlanViewer';
 
 export default function Home() {
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState(null);
+  const [response, setResponse] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [soqlGenerated, setSoqlGenerated] = useState('');
   const [queryHistory, setQueryHistory] = useState([]);
   const [savedWorkflows, setSavedWorkflows] = useState([]);
   const [selectedRows, setSelectedRows] = useState([]);
   const [error, setError] = useState(null);
   const [aiSummary, setAiSummary] = useState(null);
   const [emailDrafts, setEmailDrafts] = useState([]);
-  const [showSoql, setShowSoql] = useState(false);
   const [loadingAction, setLoadingAction] = useState(null);
-  const [resultCount, setResultCount] = useState(0);
+  const [showPlan, setShowPlan] = useState(false);
+  const [schemaStatus, setSchemaStatus] = useState(null); // null | 'indexing' | 'ready' | 'error'
 
-  // Load saved workflows from localStorage
+  // Load saved state from localStorage
   useEffect(() => {
     try {
       const saved = localStorage.getItem('kriyo-workflows');
@@ -31,15 +32,16 @@ export default function Home() {
     } catch (e) { /* ignore */ }
   }, []);
 
+  // Handle a query submission
   const handleQuery = async (queryText) => {
     setQuery(queryText);
     setLoading(true);
     setError(null);
-    setResults(null);
-    setSoqlGenerated('');
+    setResponse(null);
     setSelectedRows([]);
     setAiSummary(null);
     setEmailDrafts([]);
+    setShowPlan(false);
 
     try {
       const res = await fetch('/api/query', {
@@ -54,17 +56,20 @@ export default function Home() {
         throw new Error(data.error || 'Query failed');
       }
 
-      setResults(data.results);
-      setSoqlGenerated(data.soql);
-      setResultCount(data.count);
+      setResponse(data);
 
-      // Update history
+      // Add to history
       const newHistory = [
         { query: queryText, timestamp: new Date().toISOString() },
         ...queryHistory.filter(h => h.query !== queryText),
       ].slice(0, 10);
       setQueryHistory(newHistory);
       localStorage.setItem('kriyo-history', JSON.stringify(newHistory));
+
+      // Auto-summarize for summary display mode
+      if (data.displayMode === 'summary' && data.records?.length > 0) {
+        handleSummarize(data.records);
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -72,14 +77,15 @@ export default function Home() {
     }
   };
 
-  const handleSummarize = async () => {
-    if (!results || results.length === 0) return;
+  const handleSummarize = async (recordsOverride) => {
+    const records = recordsOverride || response?.records || [];
+    if (!records || records.length === 0) return;
     setLoadingAction('summarize');
     try {
       const res = await fetch('/api/action', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'summarize', data: results }),
+        body: JSON.stringify({ action: 'summarize', data: records.slice(0, 50) }),
       });
       const data = await res.json();
       if (data.success) {
@@ -120,7 +126,7 @@ export default function Home() {
     try {
       const updates = records.map(r => ({
         Id: r.Id,
-        Status: 'Contacted',
+        Status: 'Working - Contacted',
       }));
       const res = await fetch('/api/action', {
         method: 'POST',
@@ -130,8 +136,7 @@ export default function Home() {
       const data = await res.json();
       if (data.success) {
         setError(null);
-        // Re-run query to refresh
-        handleQuery(query);
+        handleQuery(query); // Refresh
       } else {
         setError(data.error || 'Bulk update failed');
       }
@@ -156,19 +161,25 @@ export default function Home() {
     localStorage.setItem('kriyo-workflows', JSON.stringify(newWorkflows));
   };
 
-  // Highlight SOQL keywords
-  const formatSoql = (soql) => {
-    if (!soql) return '';
-    const keywords = ['SELECT', 'FROM', 'WHERE', 'AND', 'OR', 'NOT', 'LIKE', 'IN', 'LIMIT', 'ORDER BY', 'GROUP BY', 'HAVING', 'COUNT', 'ASC', 'DESC', 'NULL', 'TRUE', 'FALSE', 'IS'];
-    let formatted = soql;
-    keywords.forEach(kw => {
-      formatted = formatted.replace(
-        new RegExp(`\\b${kw}\\b`, 'gi'),
-        `<span class="keyword">${kw}</span>`
-      );
-    });
-    return formatted;
+  const handleReindexSchema = async () => {
+    setSchemaStatus('indexing');
+    try {
+      const res = await fetch('/api/schema/refresh', { method: 'POST' });
+      const data = await res.json();
+      if (data.success) {
+        setSchemaStatus('ready');
+        setTimeout(() => setSchemaStatus(null), 3000);
+      } else {
+        setSchemaStatus('error');
+      }
+    } catch (err) {
+      setSchemaStatus('error');
+    }
   };
+
+  // Get records from response for action bar
+  const records = response?.records || response?.results?.[0]?.records || [];
+  const selectedRecords = selectedRows.map(i => records[i]).filter(Boolean);
 
   return (
     <div style={{ display: 'flex', minHeight: '100vh', position: 'relative', zIndex: 1 }}>
@@ -181,15 +192,12 @@ export default function Home() {
         background: 'rgba(15, 23, 42, 0.8)',
         backdropFilter: 'blur(12px)',
         overflowY: 'auto',
+        display: 'flex',
+        flexDirection: 'column',
       }}>
         {/* Logo */}
         <div style={{ marginBottom: '32px', paddingLeft: '4px' }}>
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '10px',
-            marginBottom: '4px',
-          }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '4px' }}>
             <div style={{
               width: '32px',
               height: '32px',
@@ -201,26 +209,17 @@ export default function Home() {
               fontSize: '16px',
               fontWeight: '800',
               color: 'white',
-            }}>
-              K
-            </div>
+            }}>K</div>
             <span style={{
               fontSize: '18px',
               fontWeight: '700',
               background: 'var(--accent-gradient)',
               WebkitBackgroundClip: 'text',
               WebkitTextFillColor: 'transparent',
-            }}>
-              Kriyo AI
-            </span>
+            }}>Kriyo AI</span>
           </div>
-          <p style={{
-            fontSize: '11px',
-            color: 'var(--text-muted)',
-            margin: 0,
-            paddingLeft: '42px',
-          }}>
-            Salesforce Query Tool
+          <p style={{ fontSize: '11px', color: 'var(--text-muted)', margin: 0, paddingLeft: '42px' }}>
+            Salesforce Query Intelligence
           </p>
         </div>
 
@@ -230,10 +229,35 @@ export default function Home() {
           onSelectQuery={handleQuery}
           onDeleteWorkflow={handleDeleteWorkflow}
         />
+
+        {/* Schema re-index button at bottom of sidebar */}
+        <div style={{ marginTop: 'auto', paddingTop: '16px', borderTop: '1px solid var(--border-color)' }}>
+          <button
+            onClick={handleReindexSchema}
+            disabled={schemaStatus === 'indexing'}
+            style={{
+              width: '100%',
+              background: 'none',
+              border: '1px solid var(--border-color)',
+              color: schemaStatus === 'ready' ? '#34d399' : schemaStatus === 'error' ? '#f87171' : 'var(--text-muted)',
+              padding: '8px 12px',
+              borderRadius: '8px',
+              cursor: schemaStatus === 'indexing' ? 'wait' : 'pointer',
+              fontSize: '12px',
+              fontFamily: 'inherit',
+              textAlign: 'left',
+            }}
+          >
+            {schemaStatus === 'indexing' ? '⏳ Re-indexing schema...' :
+             schemaStatus === 'ready' ? '✅ Schema re-indexed!' :
+             schemaStatus === 'error' ? '❌ Re-index failed' :
+             '🔄 Re-index schema'}
+          </button>
+        </div>
       </aside>
 
       {/* Main Content */}
-      <main style={{ flex: 1, padding: '32px 40px', maxWidth: '900px', margin: '0 auto' }}>
+      <main style={{ flex: 1, padding: '32px 40px', maxWidth: '1000px', margin: '0 auto', width: '100%' }}>
         {/* Header */}
         <div style={{ marginBottom: '32px' }}>
           <h1 style={{
@@ -247,7 +271,7 @@ export default function Home() {
             Ask your CRM anything
           </h1>
           <p style={{ color: 'var(--text-muted)', fontSize: '14px', margin: 0 }}>
-            Query Salesforce data in plain English. No SOQL required.
+            Natural language queries · Multi-object joins · Schema-aware · No SOQL required
           </p>
         </div>
 
@@ -263,101 +287,12 @@ export default function Home() {
           </div>
         )}
 
-        {/* SOQL Viewer */}
-        {soqlGenerated && (
-          <div style={{ marginBottom: '16px' }} className="animate-fade-in">
-            <button
-              onClick={() => setShowSoql(!showSoql)}
-              style={{
-                background: 'none',
-                border: 'none',
-                color: 'var(--text-muted)',
-                cursor: 'pointer',
-                fontSize: '12px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '4px 0',
-                fontFamily: 'inherit',
-              }}
-            >
-              <span style={{
-                transform: showSoql ? 'rotate(90deg)' : 'rotate(0)',
-                transition: 'transform 0.2s ease',
-                display: 'inline-block',
-              }}>
-                ▶
-              </span>
-              Generated SOQL
-              {resultCount > 0 && (
-                <span style={{
-                  background: 'rgba(59, 130, 246, 0.15)',
-                  color: 'var(--accent-blue-light)',
-                  padding: '2px 8px',
-                  borderRadius: '10px',
-                  fontSize: '11px',
-                }}>
-                  {resultCount} results
-                </span>
-              )}
-            </button>
-            {showSoql && (
-              <div className="soql-block animate-fade-in" style={{ marginTop: '8px' }}>
-                <button
-                  onClick={() => navigator.clipboard.writeText(soqlGenerated)}
-                  style={{
-                    position: 'absolute',
-                    top: '8px',
-                    right: '8px',
-                    background: 'rgba(255,255,255,0.1)',
-                    border: 'none',
-                    color: 'var(--text-muted)',
-                    padding: '4px 8px',
-                    borderRadius: '4px',
-                    cursor: 'pointer',
-                    fontSize: '11px',
-                  }}
-                >
-                  📋 Copy
-                </button>
-                <code dangerouslySetInnerHTML={{ __html: formatSoql(soqlGenerated) }} />
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Action Bar */}
-        {results && results.length > 0 && (
-          <div style={{ marginBottom: '16px' }}>
-            <ActionBar
-              results={results}
-              selectedRows={selectedRows}
-              query={query}
-              onSummarize={handleSummarize}
-              onDraftEmails={handleDraftEmails}
-              onBulkUpdate={handleBulkUpdate}
-              onSaveWorkflow={handleSaveWorkflow}
-              aiSummary={aiSummary}
-              emailDrafts={emailDrafts}
-              loadingAction={loadingAction}
-            />
-          </div>
-        )}
-
-        {/* Results Table */}
-        {(results || loading) && (
+        {/* Results area */}
+        {(response || loading) && (
           <div>
             {loading ? (
-              <div className="glass-card" style={{
-                padding: '48px 24px',
-                textAlign: 'center',
-              }}>
-                <div style={{
-                  display: 'flex',
-                  justifyContent: 'center',
-                  gap: '4px',
-                  marginBottom: '16px',
-                }}>
+              <div className="glass-card" style={{ padding: '48px 24px', textAlign: 'center' }}>
+                <div style={{ display: 'flex', justifyContent: 'center', gap: '4px', marginBottom: '16px' }}>
                   <span className="loading-dot" />
                   <span className="loading-dot" />
                   <span className="loading-dot" />
@@ -365,30 +300,83 @@ export default function Home() {
                 <p style={{ color: 'var(--text-secondary)', fontSize: '14px', margin: 0 }}>
                   Understanding your question and querying Salesforce...
                 </p>
+                <p style={{ color: 'var(--text-muted)', fontSize: '12px', margin: '8px 0 0 0' }}>
+                  First query bootstraps org schema (takes ~30s). Subsequent queries are fast.
+                </p>
               </div>
-            ) : (
-              <ResultsTable
-                results={results}
-                selectedRows={selectedRows}
-                onSelectRows={setSelectedRows}
-              />
+            ) : response && (
+              <div className="animate-fade-in">
+                {/* Context bar */}
+                {response.displayMode !== 'schema-info' && (
+                  <ResultContextBar
+                    count={response.count}
+                    naturalSummary={response.naturalSummary}
+                    displayMode={response.displayMode}
+                    soqlLog={response.soqlLog}
+                    onShowPlan={() => setShowPlan(!showPlan)}
+                  />
+                )}
+
+                {/* Action bar (only for table results) */}
+                {records.length > 0 && response.displayMode !== 'schema-info' && (
+                  <div style={{ marginBottom: '16px' }}>
+                    <ActionBar
+                      results={records}
+                      selectedRows={selectedRows}
+                      query={query}
+                      onSummarize={handleSummarize}
+                      onDraftEmails={handleDraftEmails}
+                      onBulkUpdate={handleBulkUpdate}
+                      onSaveWorkflow={handleSaveWorkflow}
+                      aiSummary={aiSummary}
+                      emailDrafts={emailDrafts}
+                      loadingAction={loadingAction}
+                    />
+                  </div>
+                )}
+
+                {/* Query plan viewer (collapsible) */}
+                {showPlan && response.soqlLog?.length > 0 && (
+                  <QueryPlanViewer plan={response.plan} soqlLog={response.soqlLog} />
+                )}
+
+                {/* Main result display — routes to correct component */}
+                <ResultDisplay
+                  response={response}
+                  selectedRows={selectedRows}
+                  onSelectRows={setSelectedRows}
+                  aiSummary={aiSummary}
+                  columns={response.columns}
+                />
+
+                {/* Zero results hint */}
+                {response.count === 0 && response.displayMode !== 'schema-info' && (
+                  <div style={{ 
+                    marginTop: '16px',
+                    padding: '12px 16px',
+                    background: 'rgba(251,191,36,0.05)',
+                    border: '1px solid rgba(251,191,36,0.15)',
+                    borderRadius: '8px',
+                    fontSize: '13px',
+                    color: 'var(--text-muted)',
+                  }}>
+                    💡 No records found. Try broadening your date range or removing a filter.
+                  </div>
+                )}
+              </div>
             )}
           </div>
         )}
 
         {/* Empty state */}
-        {!results && !loading && !error && (
-          <div style={{
-            textAlign: 'center',
-            padding: '64px 24px',
-            color: 'var(--text-muted)',
-          }}>
+        {!response && !loading && !error && (
+          <div style={{ textAlign: 'center', padding: '64px 24px', color: 'var(--text-muted)' }}>
             <div style={{ fontSize: '64px', marginBottom: '16px', opacity: 0.3 }}>⚡</div>
             <p style={{ fontSize: '15px', marginBottom: '8px' }}>
               Type a question or click a starter query above
             </p>
             <p style={{ fontSize: '13px' }}>
-              Examples: &quot;Show me leads from this week&quot; · &quot;Find duplicate leads&quot; · &quot;Open opportunities over $50K&quot;
+              Examples: &quot;Show me leads from this week&quot; · &quot;Top 3 deals per account&quot; · &quot;What fields do we have on Lead?&quot;
             </p>
           </div>
         )}
