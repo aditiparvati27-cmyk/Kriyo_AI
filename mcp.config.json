@@ -1,16 +1,14 @@
 {
-    "mcpServers": {
-        "salesforce": {
-            "command": "npx",
-            "args": [
-                "@salesforce/mcp-server-salesforce"
-            ],
-            "env": {
-                "SF_USERNAME": "${SALESFORCE_USERNAME}",
-                "SF_PASSWORD": "${SALESFORCE_PASSWORD}",
-                "SF_SECURITY_TOKEN": "${SALESFORCE_SECURITY_TOKEN}",
-                "SF_LOGIN_URL": "${SALESFORCE_LOGIN_URL}"
-            }
-        }
+  "mcpServers": {
+    "salesforce": {
+      "command": "npx",
+      "args": ["@salesforce/mcp-server-salesforce"],
+      "env": {
+        "SF_USERNAME": "${SALESFORCE_USERNAME}",
+        "SF_PASSWORD": "${SALESFORCE_PASSWORD}",
+        "SF_SECURITY_TOKEN": "${SALESFORCE_SECURITY_TOKEN}",
+        "SF_LOGIN_URL": "${SALESFORCE_LOGIN_URL}"
+      }
     }
+  }
 }
